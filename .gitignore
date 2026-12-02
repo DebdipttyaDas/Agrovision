@@ -1,0 +1,28 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+agrovision-ai/.env
+agrovision-ai/.env.*
+!agrovision-ai/.env.example
+application-local.properties
+
+# Build outputs & dependencies
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+target/
+**/target/
+.vercel/
+**/.vercel/
+
+# Uploaded local files
+uploads/
+**/uploads/
+
+# OS & IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
