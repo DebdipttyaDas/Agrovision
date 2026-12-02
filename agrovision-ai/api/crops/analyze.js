@@ -2,7 +2,7 @@ const Busboy = require('busboy');
 const { getPool } = require('../_lib/db');
 const { requireFarmer, sendJson, setCors } = require('../_lib/auth');
 const { fetchWeather } = require('../_lib/weather');
-const { analyzeCrop } = require('../_lib/analyzer');
+const { analyzeCrop, InvalidCropImageError } = require('../_lib/analyzer');
 const { toScanResponse } = require('../_lib/scanMapper');
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -81,6 +81,7 @@ async function handler(req, res) {
       mimeType: file.mimeType,
       filename: file.filename,
       cropHint: fields.cropHint,
+      detectedLabels: fields.detectedLabels,
       language: effectiveLanguage,
       weather,
     });
@@ -128,6 +129,9 @@ async function handler(req, res) {
     const [rows] = await pool.query('SELECT * FROM crop_scans WHERE id = ? LIMIT 1', [result.insertId]);
     return sendJson(res, 201, toScanResponse(rows[0], weather));
   } catch (err) {
+    if (err instanceof InvalidCropImageError || err.statusCode === 422) {
+      return sendJson(res, 422, { error: err.message });
+    }
     return sendJson(res, 500, { error: err.message || 'Crop analysis failed' });
   }
 }

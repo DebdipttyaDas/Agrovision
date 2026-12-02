@@ -1,15 +1,29 @@
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { UploadCloud, Sparkles } from 'lucide-react';
+import { UploadCloud, Sparkles, AlertTriangle } from 'lucide-react';
 import AiLaserScannerMotion from './motion/AiLaserScannerMotion';
 import api from '../services/api';
+import { detectCropOrProduceImage } from '../utils/cropVisionDetector';
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 const MAX_SIZE_BYTES = 10 * 1024 * 1024;
 
+const loadImageForAnalysis = (imgEl, url) =>
+  new Promise((resolve, reject) => {
+    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      resolve(imgEl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Unable to decode image'));
+    img.src = url;
+  });
+
 const CropUploader = ({ weatherQuery, onAnalysisComplete }) => {
   const { t, i18n } = useTranslation();
   const fileInputRef = useRef(null);
+  const previewImgRef = useRef(null);
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -46,10 +60,31 @@ const CropUploader = ({ weatherQuery, onAnalysisComplete }) => {
     setError('');
     setIsScanning(true);
     try {
+      let detectedLabels = '';
+      try {
+        const imgEl = await loadImageForAnalysis(previewImgRef.current, previewUrl);
+        const visionResult = await detectCropOrProduceImage(imgEl, i18n.language || 'en');
+        if (!visionResult.isValid) {
+          setError(visionResult.errorMessage || t('invalidCropImage'));
+          return;
+        }
+        if (visionResult.labels?.length) {
+          detectedLabels = visionResult.labels.join(', ');
+        }
+      } catch (visionErr) {
+        // If image decoding fails, block upload; otherwise fall back to server validation.
+        if (visionErr?.message === 'Unable to decode image') {
+          setError(t('invalidCropImage'));
+          return;
+        }
+        console.warn('Client-side vision check skipped:', visionErr);
+      }
+
       const formData = new FormData();
       formData.append('image', selectedFile);
       formData.append('language', i18n.language || 'en');
       if (cropHint.trim()) formData.append('cropHint', cropHint.trim());
+      if (detectedLabels) formData.append('detectedLabels', detectedLabels);
       if (weatherQuery?.location) formData.append('location', weatherQuery.location);
       if (weatherQuery?.lat != null && weatherQuery?.lon != null) {
         formData.append('lat', String(weatherQuery.lat));
@@ -91,6 +126,7 @@ const CropUploader = ({ weatherQuery, onAnalysisComplete }) => {
         {previewUrl ? (
           <div className="relative w-full max-w-md mx-auto">
             <img
+              ref={previewImgRef}
               src={previewUrl}
               alt={t('imagePreview')}
               className="w-full max-h-64 object-cover rounded-xl border border-white/10"
@@ -144,9 +180,13 @@ const CropUploader = ({ weatherQuery, onAnalysisComplete }) => {
       </div>
 
       {error && (
-        <p className="mt-3 text-sm text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2 text-sm text-rose-200 bg-rose-500/15 border border-rose-500/40 rounded-lg px-3.5 py-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
       )}
     </div>
   );

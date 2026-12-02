@@ -95,5 +95,6 @@
   "step2Title": "2. AI Ripeness Detection",
   "step2Desc": "Computer vision identifies growth stage, harvest readiness score, and selling window.",
   "step3Title": "3. Live Weather Match",
-  "step3Desc": "Compares real-time local temperature, humidity, and rain risk against ideal harvest conditions."
+  "step3Desc": "Compares real-time local temperature, humidity, and rain risk against ideal harvest conditions.",
+  "invalidCropImage": "This image does not appear to show a crop, fruit, or vegetable. Please upload a clear photo of a plant leaf, crop, fruit, or vegetable."
 }

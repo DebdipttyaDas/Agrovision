@@ -1,5 +1,27 @@
 const SUPPORTED = new Set(['en', 'hi', 'bn', 'mr', 'ta', 'te', 'pa']);
 
+const AGRICULTURAL_LABEL_KEYWORDS = [
+  'apple', 'granny smith', 'banana', 'orange', 'lemon', 'fig', 'pineapple', 'pomegranate',
+  'strawberry', 'custard apple', 'jackfruit', 'peach', 'pear', 'plum', 'grape', 'mango',
+  'watermelon', 'melon', 'coconut', 'papaya', 'berry', 'fruit', 'broccoli', 'cauliflower',
+  'cabbage', 'zucchini', 'courgette', 'squash', 'cucumber', 'artichoke', 'bell pepper',
+  'cardoon', 'mushroom', 'potato', 'tomato', 'onion', 'garlic', 'carrot', 'radish',
+  'chili', 'pepper', 'okra', 'eggplant', 'spinach', 'lettuce', 'pea', 'bean', 'soy',
+  'lentil', 'pumpkin', 'gourd', 'turnip', 'beet', 'corn', 'ear', 'spike', 'capitulum',
+  'rapeseed', 'hay', 'straw', 'wheat', 'rice', 'paddy', 'barley', 'oat', 'maize',
+  'cotton', 'sugarcane', 'sorghum', 'millet', 'tea', 'coffee', 'flowerpot', 'greenhouse',
+  'daisy', 'sunflower', "lady's slipper", 'vine', 'leaf', 'plant', 'crop', 'fern',
+  'shrub', 'orchard', 'pasture', 'meadow', 'acorn', 'chestnut', 'buckeye', 'hip',
+];
+
+const EXPLICIT_NON_CROP_TERMS = [
+  'car', 'sedan', 'vehicle', 'truck', 'bike', 'motorcycle', 'selfie', 'portrait', 'face',
+  'person', 'human', 'man', 'woman', 'dog', 'cat', 'puppy', 'kitten', 'pet', 'screenshot',
+  'screen', 'invoice', 'receipt', 'document', 'resume', 'pdf', 'laptop', 'computer',
+  'phone', 'mobile', 'keyboard', 'building', 'house', 'room', 'furniture', 'chair',
+  'shoe', 'shirt', 'meme', 'logo', 'avatar', 'chart', 'graph', 'diagram', 'airplane', 'train',
+];
+
 const PRESETS = [
   {
     names: { en: 'Rice (Paddy)', hi: 'धान (चावल)', bn: 'ধান', mr: 'भात (तांदूळ)', ta: 'நெல் (அரிசி)', te: 'వరి', pa: 'ਝੋਨਾ (ਚੌਲ)' },
@@ -73,9 +95,105 @@ const PRESETS = [
   },
 ];
 
+class InvalidCropImageError extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 422;
+  }
+}
+
 function normalizeLang(lang) {
   const code = String(lang || 'en').trim().toLowerCase();
   return SUPPORTED.has(code) ? code : 'en';
+}
+
+function localizedRejectMessage(lang, detail) {
+  switch (lang) {
+    case 'hi':
+      return `अमान्य छवि (${detail}): कृपया केवल फसल, फल या सब्ज़ी की स्पष्ट फोटो अपलोड करें।`;
+    case 'bn':
+      return `অবৈধ ছবি (${detail}): অনুগ্রহ করে শুধুমাত্র ফসল, ফল বা সবজির স্পষ্ট ছবি আপলোড করুন।`;
+    case 'mr':
+      return `अवैध प्रतिमा (${detail}): कृपया फक्त पीक, फळ किंवा भाजीचा स्पष्ट फोटो अपलोड करा.`;
+    case 'ta':
+      return `தவறான படம் (${detail}): தயவுசெய்து பயிர், பழம் அல்லது காய்கறியின் தெளிவான புகைப்படத்தை மட்டும் பதிவேற்றவும்.`;
+    case 'te':
+      return `చెల్లని చిత్రం (${detail}): దయచేసి పంట, పండు లేదా కూరగాయల స్పష్టమైన ఫోటోను మాత్రమే అప్‌లోడ్ చేయండి.`;
+    case 'pa':
+      return `ਅਵੈਧ ਤਸਵੀਰ (${detail}): ਕਿਰਪਾ ਕਰਕੇ ਸਿਰਫ਼ ਫ਼ਸਲ, ਫਲ ਜਾਂ ਸਬਜ਼ੀ ਦੀ ਸਾਫ਼ ਫ਼ੋਟੋ ਹੀ ਅੱਪਲੋਡ ਕਰੋ।`;
+    default:
+      return `Invalid image (${detail}). Please upload a clear photo of a crop, fruit, or vegetable only.`;
+  }
+}
+
+function validateImageSignature(buffer, lang) {
+  if (!buffer || buffer.length < 16) {
+    throw new InvalidCropImageError(localizedRejectMessage(lang, 'empty or corrupted image'));
+  }
+  const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8;
+  const isWebp =
+    buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.slice(8, 12).toString('ascii') === 'WEBP';
+  if (!isPng && !isJpg && !isWebp) {
+    throw new InvalidCropImageError(localizedRejectMessage(lang, 'unsupported or invalid image bytes'));
+  }
+  if (isPng && buffer.length >= 24) {
+    const w = buffer.readUInt32BE(16);
+    const h = buffer.readUInt32BE(20);
+    if (w < 48 || h < 48) {
+      throw new InvalidCropImageError(localizedRejectMessage(lang, `image resolution too small (${w}x${h})`));
+    }
+  }
+}
+
+function validateFilenameAndHint(filename, cropHint, lang) {
+  const text = `${filename || ''} ${cropHint || ''}`.toLowerCase();
+  const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const token of tokens) {
+    for (const bad of EXPLICIT_NON_CROP_TERMS) {
+      if (token === bad || token === `${bad}s`) {
+        throw new InvalidCropImageError(localizedRejectMessage(lang, `detected '${token}'`));
+      }
+    }
+  }
+}
+
+const EXCLUDED_LABEL_PHRASES = [
+  'sea cucumber', 'ocarina', 'hot pot', 'hotpot', 'potpie', 'coffeepot',
+  'teapot', 'crock pot', 'mashed potato', 'guacamole', 'french loaf',
+  'pizza', 'cheeseburger', 'hotdog', 'ice cream', 'vine snake',
+];
+
+function isAgriculturalLabel(label) {
+  const lower = String(label || '').toLowerCase();
+  if (EXCLUDED_LABEL_PHRASES.some((ex) => lower.includes(ex))) return false;
+  const padded = ` ${lower.replace(/[^a-z]+/g, ' ').trim()} `;
+  return AGRICULTURAL_LABEL_KEYWORDS.some((kw) => {
+    const norm = kw.replace(/[^a-z]+/g, ' ').trim();
+    return padded.includes(` ${norm} `) || padded.includes(` ${norm}s `);
+  });
+}
+
+function validateDetectedLabels(detectedLabels, lang) {
+  if (!detectedLabels || !String(detectedLabels).trim()) return null;
+  const labels = String(detectedLabels)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!labels.length) return null;
+
+  for (const label of labels) {
+    if (isAgriculturalLabel(label)) {
+      const clean = label.split(',')[0].trim();
+      if (clean.toLowerCase() === 'ear') return 'Maize / Grain Ear';
+      if (clean.toLowerCase() === 'granny smith') return 'Apple';
+      if (['hip', 'rose hip', 'rosehip'].includes(clean.toLowerCase())) return 'Tomato / Berry Produce';
+      return clean.charAt(0).toUpperCase() + clean.slice(1);
+    }
+  }
+
+  throw new InvalidCropImageError(localizedRejectMessage(lang, `detected '${labels[0]}'`));
 }
 
 function normalizeGrowthStage(raw) {
@@ -106,9 +224,9 @@ async function analyzeWithGemini({ buffer, mimeType, cropHint, lang, weather }) 
     en: 'English',
   };
 
-  const prompt = `You are an expert agronomist analyzing a farmer's crop photo. ${
+  const prompt = `You are an expert agronomist inspecting an uploaded image. ${
     cropHint ? `Farmer crop hint: ${cropHint}. ` : ''
-  }Live farm weather: location=${weather.location}, temp=${weather.tempCelsius}C, humidity=${weather.humidityPercent}%, condition=${weather.weatherSummary} (${weather.conditionTag}). Return strict JSON with keys: cropName, growthStage (one of Seedling, Vegetative, Flowering, Ripening, Harvest Ready), harvestStatus (READY_TO_HARVEST, ALMOST_READY, NOT_READY, OVERRIPE), readinessScore (0-100 int), estimatedDaysToHarvest, optimalSellingWindow, idealTempRange, idealHumidityRange, idealWeatherCondition, harvestTimeOfDay, weatherAdvice, sellingAndStorageTips, weatherMatchStatus (OPTIMAL_NOW, CAUTION_MONITOR, DELAY_HARVEST), weatherMatchReason, confidenceScore (70-99 int). Write human-readable text fields in ${langNames[lang] || 'English'}.`;
+  }STEP 1 (STRICT GATE): Determine whether this image actually shows an agricultural crop, standing farm plant, harvested grain, fruit, or vegetable. If it shows anything else (person, selfie, car, animal, building, screenshot, text document, electronics, random object), set isAgriculturalCrop=false, set detectedSubject, and write rejectionReason in ${langNames[lang] || 'English'}. STEP 2: Only if isAgriculturalCrop=true, evaluate harvest readiness against live farm weather: location=${weather.location}, temp=${weather.tempCelsius}C, humidity=${weather.humidityPercent}%, condition=${weather.weatherSummary} (${weather.conditionTag}). Return strict JSON with keys: isAgriculturalCrop, detectedSubject, rejectionReason, cropName, growthStage (one of Seedling, Vegetative, Flowering, Ripening, Harvest Ready), harvestStatus (READY_TO_HARVEST, ALMOST_READY, NOT_READY, OVERRIPE), readinessScore (0-100 int), estimatedDaysToHarvest, optimalSellingWindow, idealTempRange, idealHumidityRange, idealWeatherCondition, harvestTimeOfDay, weatherAdvice, sellingAndStorageTips, weatherMatchStatus (OPTIMAL_NOW, CAUTION_MONITOR, DELAY_HARVEST), weatherMatchReason, confidenceScore (70-99 int). Write human-readable text fields in ${langNames[lang] || 'English'}.`;
 
   try {
     const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -136,6 +254,12 @@ async function analyzeWithGemini({ buffer, mimeType, cropHint, lang, weather }) 
     if (!rawText) return null;
     const p = JSON.parse(rawText);
 
+    if (p.isAgriculturalCrop === false) {
+      throw new InvalidCropImageError(
+        p.rejectionReason || localizedRejectMessage(lang, `detected '${p.detectedSubject || 'non-crop subject'}'`)
+      );
+    }
+
     return {
       cropName: p.cropName || cropHint || 'Rice (Paddy)',
       growthStage: normalizeGrowthStage(p.growthStage),
@@ -153,7 +277,8 @@ async function analyzeWithGemini({ buffer, mimeType, cropHint, lang, weather }) 
       weatherMatchReason: p.weatherMatchReason || 'Current weather evaluated against ideal harvest conditions.',
       confidenceScore: Math.max(60, Math.min(99, Number(p.confidenceScore) || 91)),
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof InvalidCropImageError) throw err;
     return null;
   }
 }
@@ -210,10 +335,26 @@ function deterministicFallback({ buffer, filename, cropHint, lang, weather }) {
   };
 }
 
-async function analyzeCrop({ buffer, mimeType, filename, cropHint, language, weather }) {
+async function analyzeCrop({ buffer, mimeType, filename, cropHint, detectedLabels, language, weather }) {
   const lang = normalizeLang(language);
+  validateImageSignature(buffer, lang);
+  validateFilenameAndHint(filename, cropHint, lang);
+  const matchedLabel = validateDetectedLabels(detectedLabels, lang);
+
   const ai = await analyzeWithGemini({ buffer, mimeType, cropHint, lang, weather });
-  return ai || deterministicFallback({ buffer, filename, cropHint, lang, weather });
+  if (ai) return ai;
+
+  if (!matchedLabel && !(process.env.GEMINI_API_KEY || '').trim()) {
+    throw new InvalidCropImageError(localizedRejectMessage(lang, 'could not confirm a crop, fruit, or vegetable in the image'));
+  }
+
+  return deterministicFallback({
+    buffer,
+    filename,
+    cropHint: (cropHint && cropHint.trim()) || matchedLabel,
+    lang,
+    weather,
+  });
 }
 
-module.exports = { analyzeCrop };
+module.exports = { analyzeCrop, InvalidCropImageError };

@@ -44,6 +44,7 @@ public class CropScanController {
     public ResponseEntity<CropAnalysisResponse> analyze(
             @RequestParam("image") MultipartFile image,
             @RequestParam(required = false) String cropHint,
+            @RequestParam(required = false) String detectedLabels,
             @RequestParam(required = false) String language,
             @RequestParam(required = false) String location,
             @RequestParam(required = false) Double lat,
@@ -52,9 +53,10 @@ public class CropScanController {
         String effectiveLanguage = (language != null && !language.isBlank()) ? language : farmer.getPreferredLanguage();
         String effectiveLocation = (location != null && !location.isBlank()) ? location : farmer.getFarmLocation();
 
-        String imageUrl = fileStorageService.store(image);
         var weather = weatherService.fetchWeather(effectiveLocation, lat, lon);
-        var analysis = aiCropAnalyzerService.analyze(image, cropHint, effectiveLanguage, weather);
+        // Validate and analyze BEFORE persisting the uploaded file or database record
+        var analysis = aiCropAnalyzerService.analyze(image, cropHint, detectedLabels, effectiveLanguage, weather);
+        String imageUrl = fileStorageService.store(image);
 
         CropScan scan = CropScan.builder()
                 .farmer(farmer)

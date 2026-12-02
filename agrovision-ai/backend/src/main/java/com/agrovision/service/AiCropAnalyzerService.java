@@ -2,6 +2,7 @@ package com.agrovision.service;
 
 import com.agrovision.dto.CropAnalysisResponse;
 import com.agrovision.dto.LiveWeatherDto;
+import com.agrovision.exception.InvalidCropImageException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,10 +12,37 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.*;
 
 @Service
 public class AiCropAnalyzerService {
+
+    private static final List<String> AGRICULTURAL_LABEL_KEYWORDS = List.of(
+            "apple", "granny smith", "banana", "orange", "lemon", "fig", "pineapple", "pomegranate",
+            "strawberry", "custard apple", "jackfruit", "peach", "pear", "plum", "grape", "mango",
+            "watermelon", "melon", "coconut", "papaya", "berry", "fruit", "broccoli", "cauliflower",
+            "cabbage", "zucchini", "courgette", "squash", "cucumber", "artichoke", "bell pepper",
+            "cardoon", "mushroom", "potato", "tomato", "onion", "garlic", "carrot", "radish",
+            "chili", "pepper", "okra", "eggplant", "spinach", "lettuce", "pea", "bean", "soy",
+            "lentil", "pumpkin", "gourd", "turnip", "beet", "corn", "ear", "spike", "capitulum",
+            "rapeseed", "hay", "straw", "wheat", "rice", "paddy", "barley", "oat", "maize",
+            "cotton", "sugarcane", "sorghum", "millet", "tea", "coffee", "flowerpot", "greenhouse",
+            "daisy", "sunflower", "lady's slipper", "vine", "leaf", "plant", "crop", "fern",
+            "shrub", "orchard", "pasture", "meadow", "acorn", "chestnut", "buckeye", "hip"
+    );
+
+    private static final List<String> EXPLICIT_NON_CROP_TERMS = List.of(
+            "car", "sedan", "vehicle", "truck", "bike", "motorcycle", "selfie", "portrait", "face",
+            "person", "human", "man", "woman", "dog", "cat", "puppy", "kitten", "pet", "screenshot",
+            "screen", "invoice", "receipt", "document", "resume", "pdf", "laptop", "computer",
+            "phone", "mobile", "keyboard", "building", "house", "room", "furniture", "chair",
+            "shoe", "shirt", "meme", "logo", "avatar", "chart", "graph", "diagram", "airplane", "train"
+    );
 
     @Value("${app.ai.gemini.api-key:}")
     private String apiKey;
@@ -32,21 +60,229 @@ public class AiCropAnalyzerService {
         this.restClient = RestClient.builder().requestFactory(factory).build();
     }
 
-    public CropAnalysisResponse analyze(MultipartFile image, String cropHint, String language, LiveWeatherDto weather) {
-        String lang = normalizeLang(language);
+    public CropAnalysisResponse analyze(
+            MultipartFile image,
+            String cropHint,
+            String detectedLabels,
+            String language,
+            LiveWeatherDto weather
+    ) throws IOException {
+        if (image == null || image.isEmpty()) {
+            throw new IllegalArgumentException("Image file is required");
+        }
 
+        String lang = normalizeLang(language);
+        byte[] bytes = image.getBytes();
+
+        // 1. Validate raw image integrity and pixel/botanical properties
+        PixelStats stats = validateImageBytesAndPixels(bytes, image.getContentType(), lang);
+
+        // 2. Validate explicit non-crop hints/filenames
+        validateFilenameAndHint(image.getOriginalFilename(), cropHint, lang);
+
+        // 3. Validate client-side vision detections (MobileNet labels) if supplied
+        String matchedProduceLabel = validateDetectedLabels(detectedLabels, lang);
+
+        // 4. Primary Gemini Vision API (performs true multimodal crop/fruit/veg check)
         if (apiKey != null && !apiKey.isBlank()) {
-            CropAnalysisResponse ai = analyzeWithGemini(image, cropHint, lang, weather);
+            CropAnalysisResponse ai = analyzeWithGemini(bytes, image.getContentType(), cropHint, lang, weather);
             if (ai != null) return ai;
         }
 
-        return deterministicFallback(image, cropHint, lang, weather);
+        // 5. Strict botanical check when neither Gemini nor MobileNet verified a crop/fruit/veg
+        if (matchedProduceLabel == null && stats != null && !stats.looksLikeBotanicalScene()) {
+            throw new InvalidCropImageException(localizedRejectMessage(lang, stats.rejectionHint()));
+        }
+
+        String effectiveHint = (cropHint != null && !cropHint.isBlank()) ? cropHint : matchedProduceLabel;
+        return deterministicFallback(bytes.length, image.getOriginalFilename(), effectiveHint, lang, weather);
     }
 
-    private CropAnalysisResponse analyzeWithGemini(MultipartFile image, String cropHint, String lang, LiveWeatherDto weather) {
+    private PixelStats validateImageBytesAndPixels(byte[] bytes, String contentType, String lang) {
         try {
-            byte[] bytes = image.getBytes();
-            String mimeType = image.getContentType() != null ? image.getContentType() : "image/jpeg";
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (img == null) {
+                // JDK ImageIO does not decode WEBP natively; check RIFF/WEBP signature
+                if (isWebpHeader(bytes)) {
+                    return null;
+                }
+                throw new InvalidCropImageException(localizedRejectMessage(lang, "corrupted or unsupported image"));
+            }
+
+            int width = img.getWidth();
+            int height = img.getHeight();
+            if (width < 48 || height < 48) {
+                throw new InvalidCropImageException(localizedRejectMessage(lang, "image resolution is too small (" + width + "x" + height + ")"));
+            }
+
+            int stepX = Math.max(1, width / 64);
+            int stepY = Math.max(1, height / 64);
+            int total = 0;
+            int achromatic = 0;
+            int brightWhite = 0;
+            int botanical = 0;
+            int skinOrBlueArtificial = 0;
+            int flatAdjacent = 0;
+            int adjacentChecked = 0;
+            double sumLuma = 0;
+            double sumLumaSq = 0;
+            float[] hsb = new float[3];
+
+            for (int y = 0; y < height; y += stepY) {
+                int prevRgb = 0;
+                boolean hasPrev = false;
+                for (int x = 0; x < width; x += stepX) {
+                    int rgb = img.getRGB(x, y);
+                    if (hasPrev) {
+                        adjacentChecked++;
+                        if (rgb == prevRgb) {
+                            flatAdjacent++;
+                        }
+                    }
+                    prevRgb = rgb;
+                    hasPrev = true;
+
+                    int r = (rgb >> 16) & 0xFF;
+                    int g = (rgb >> 8) & 0xFF;
+                    int b = rgb & 0xFF;
+                    Color.RGBtoHSB(r, g, b, hsb);
+                    float hueDeg = hsb[0] * 360f;
+                    float sat = hsb[1];
+                    float bri = hsb[2];
+
+                    double luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                    sumLuma += luma;
+                    sumLumaSq += luma * luma;
+                    total++;
+
+                    if (sat < 0.14f) {
+                        achromatic++;
+                        if (bri > 0.85f) brightWhite++;
+                    } else {
+                        boolean isGreenOrYellow = hueDeg >= 32f && hueDeg <= 165f && sat > 0.18f && bri > 0.12f;
+                        boolean isWarmFruitOrSoil = (hueDeg <= 32f || hueDeg >= 335f) && sat > 0.28f && bri > 0.15f;
+                        boolean isPurpleProduce = hueDeg >= 265f && hueDeg <= 335f && sat > 0.22f && bri > 0.15f;
+                        if (isGreenOrYellow || isWarmFruitOrSoil || isPurpleProduce) {
+                            botanical++;
+                        }
+                        if (hueDeg >= 175f && hueDeg <= 260f && sat > 0.20f) {
+                            skinOrBlueArtificial++;
+                        }
+                    }
+                }
+            }
+
+            double mean = sumLuma / Math.max(1, total);
+            double variance = Math.max(0, (sumLumaSq / Math.max(1, total)) - (mean * mean));
+            double stdDev = Math.sqrt(variance);
+
+            double achromaticRatio = (double) achromatic / Math.max(1, total);
+            double whiteRatio = (double) brightWhite / Math.max(1, total);
+            double botanicalRatio = (double) botanical / Math.max(1, total);
+            double blueRatio = (double) skinOrBlueArtificial / Math.max(1, total);
+            double flatRatio = (double) flatAdjacent / Math.max(1, adjacentChecked);
+
+            // Reject solid-color / blank images
+            if (stdDev < 8.0) {
+                throw new InvalidCropImageException(localizedRejectMessage(lang, "blank or uniform solid-color image"));
+            }
+            // Reject UI screenshots / flat vector graphics / scanned text documents
+            if ((whiteRatio > 0.45 && botanicalRatio < 0.15) || (achromaticRatio > 0.72 && botanicalRatio < 0.15)) {
+                throw new InvalidCropImageException(localizedRejectMessage(lang, "document, screenshot, or non-crop UI image"));
+            }
+
+            boolean looksBotanical = botanicalRatio >= 0.16
+                    && flatRatio <= 0.35
+                    && !(blueRatio > 0.55 && botanicalRatio < 0.22);
+            String hint = flatRatio > 0.35
+                    ? "UI screenshot or synthetic flat graphic instead of a real crop, fruit, or vegetable"
+                    : (blueRatio > 0.50
+                            ? "sky, water, or blue UI graphic instead of a crop, fruit, or vegetable"
+                            : "non-agricultural scene with insufficient plant, fruit, or vegetable visual features");
+            return new PixelStats(looksBotanical, hint);
+        } catch (InvalidCropImageException e) {
+            throw e;
+        } catch (Exception e) {
+            if (isWebpHeader(bytes)) return null;
+            throw new InvalidCropImageException(localizedRejectMessage(lang, "unreadable image file"));
+        }
+    }
+
+    private boolean isWebpHeader(byte[] bytes) {
+        return bytes != null && bytes.length >= 12
+                && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
+    }
+
+    private void validateFilenameAndHint(String filename, String cropHint, String lang) {
+        String text = ((filename != null ? filename : "") + " " + (cropHint != null ? cropHint : "")).toLowerCase();
+        String[] tokens = text.split("[^a-z0-9]+");
+        for (String token : tokens) {
+            if (token.isEmpty()) continue;
+            for (String nonCrop : EXPLICIT_NON_CROP_TERMS) {
+                if (token.equals(nonCrop) || token.equals(nonCrop + "s")) {
+                    throw new InvalidCropImageException(localizedRejectMessage(lang, "detected '" + token + "'"));
+                }
+            }
+        }
+    }
+
+    private static final List<String> EXCLUDED_LABEL_PHRASES = List.of(
+            "sea cucumber", "ocarina", "hot pot", "hotpot", "potpie", "coffeepot",
+            "teapot", "crock pot", "mashed potato", "guacamole", "french loaf",
+            "pizza", "cheeseburger", "hotdog", "ice cream", "vine snake"
+    );
+
+    private boolean isAgriculturalLabel(String label) {
+        String lower = label.toLowerCase();
+        for (String excluded : EXCLUDED_LABEL_PHRASES) {
+            if (lower.contains(excluded)) return false;
+        }
+        String padded = " " + lower.replaceAll("[^a-z]+", " ").trim() + " ";
+        for (String kw : AGRICULTURAL_LABEL_KEYWORDS) {
+            String normalizedKw = kw.replaceAll("[^a-z]+", " ").trim();
+            if (padded.contains(" " + normalizedKw + " ") || padded.contains(" " + normalizedKw + "s ")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String validateDetectedLabels(String detectedLabels, String lang) {
+        if (detectedLabels == null || detectedLabels.isBlank()) {
+            return null;
+        }
+        String[] labels = Arrays.stream(detectedLabels.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toArray(String[]::new);
+        if (labels.length == 0) return null;
+
+        for (String label : labels) {
+            if (isAgriculturalLabel(label)) {
+                return prettifyLabel(label);
+            }
+        }
+
+        // Vision model produced confident predictions, and NONE are crops, fruits, vegetables, or plants!
+        throw new InvalidCropImageException(localizedRejectMessage(lang, "detected '" + labels[0] + "'"));
+    }
+
+    private String prettifyLabel(String raw) {
+        String clean = raw.split(",")[0].trim();
+        if (clean.equalsIgnoreCase("ear")) return "Maize / Grain Ear";
+        if (clean.equalsIgnoreCase("granny smith")) return "Apple";
+        if (clean.equalsIgnoreCase("hip") || clean.equalsIgnoreCase("rose hip") || clean.equalsIgnoreCase("rosehip")) {
+            return "Tomato / Berry Produce";
+        }
+        return Character.toUpperCase(clean.charAt(0)) + clean.substring(1);
+    }
+
+    private CropAnalysisResponse analyzeWithGemini(
+            byte[] bytes, String contentType, String cropHint, String lang, LiveWeatherDto weather
+    ) {
+        try {
+            String mimeType = contentType != null ? contentType : "image/jpeg";
             String base64 = Base64.getEncoder().encodeToString(bytes);
 
             String languageName = switch (lang) {
@@ -60,9 +296,12 @@ public class AiCropAnalyzerService {
             };
 
             String prompt = String.format(
-                "You are an expert agronomist analyzing a farmer's crop photo. %s" +
-                "Live farm weather: location=%s, temp=%.1fC, humidity=%d%%, condition=%s (%s). " +
+                "You are an expert agronomist inspecting an uploaded image. %s" +
+                "STEP 1 (STRICT GATE): First determine whether this image actually shows an agricultural crop, standing farm plant, harvested grain, fruit, or vegetable. " +
+                "If it shows anything else (e.g. a person, face, selfie, car, vehicle, animal, building, screenshot, text document, electronics, food dish, meme, or random object), set isAgriculturalCrop=false, describe what it actually shows in detectedSubject, and write a polite rejectionReason in %s. " +
+                "STEP 2: Only if isAgriculturalCrop=true, evaluate harvest readiness against live farm weather: location=%s, temp=%.1fC, humidity=%d%%, condition=%s (%s). " +
                 "Return strict JSON with keys: " +
+                "isAgriculturalCrop (boolean), detectedSubject (string), rejectionReason (string), " +
                 "cropName, growthStage (one of Seedling, Vegetative, Flowering, Ripening, Harvest Ready), " +
                 "harvestStatus (strictly one of READY_TO_HARVEST, ALMOST_READY, NOT_READY, OVERRIPE), " +
                 "readinessScore (integer 0-100), estimatedDaysToHarvest, optimalSellingWindow, " +
@@ -71,6 +310,7 @@ public class AiCropAnalyzerService {
                 "weatherMatchReason, confidenceScore (integer 70-99). " +
                 "Write human-readable text fields (except enum keys harvestStatus, weatherMatchStatus, and growthStage) in %s.",
                 (cropHint != null && !cropHint.isBlank()) ? "Farmer crop hint: " + cropHint.trim() + ". " : "",
+                languageName,
                 weather.getLocation(),
                 weather.getTempCelsius() != null ? weather.getTempCelsius() : 26.0,
                 weather.getHumidityPercent() != null ? weather.getHumidityPercent() : 60,
@@ -106,6 +346,12 @@ public class AiCropAnalyzerService {
             if (jsonText.isBlank()) return null;
 
             JsonNode parsed = objectMapper.readTree(jsonText);
+            if (!parsed.path("isAgriculturalCrop").asBoolean(true)) {
+                String subject = parsed.path("detectedSubject").asText("non-crop subject");
+                String reason = parsed.path("rejectionReason").asText("");
+                throw new InvalidCropImageException(!reason.isBlank() ? reason : localizedRejectMessage(lang, "detected '" + subject + "'"));
+            }
+
             String harvestStatus = normalizeHarvestStatus(parsed.path("harvestStatus").asText("ALMOST_READY"));
             String matchStatus = normalizeWeatherMatch(parsed.path("weatherMatchStatus").asText("OPTIMAL_NOW"));
 
@@ -127,13 +373,15 @@ public class AiCropAnalyzerService {
                     .weatherMatchReason(parsed.path("weatherMatchReason").asText("Current weather evaluated against ideal crop harvest window."))
                     .confidenceScore(clamp(parsed.path("confidenceScore").asInt(91), 60, 99))
                     .build();
+        } catch (InvalidCropImageException e) {
+            throw e;
         } catch (Exception ignored) {
             return null;
         }
     }
 
-    private CropAnalysisResponse deterministicFallback(MultipartFile image, String cropHint, String lang, LiveWeatherDto weather) {
-        String filename = image != null && image.getOriginalFilename() != null ? image.getOriginalFilename().toLowerCase() : "";
+    private CropAnalysisResponse deterministicFallback(int byteSize, String origFilename, String cropHint, String lang, LiveWeatherDto weather) {
+        String filename = origFilename != null ? origFilename.toLowerCase() : "";
         String hint = cropHint != null ? cropHint.trim() : "";
         String combined = (hint + " " + filename).toLowerCase();
 
@@ -172,7 +420,7 @@ public class AiCropAnalyzerService {
         else if (combined.contains("cotton") || combined.contains("kapas")) chosen = presets.get(4);
         else if (combined.contains("rice") || combined.contains("paddy") || combined.contains("dhan")) chosen = presets.get(0);
         else {
-            long seed = (image != null ? image.getSize() : 17L) + Math.abs(combined.hashCode());
+            long seed = (long) byteSize + Math.abs(combined.hashCode());
             chosen = presets.get((int) (seed % presets.size()));
         }
 
@@ -222,6 +470,18 @@ public class AiCropAnalyzerService {
                 .weatherMatchReason(matchReason)
                 .confidenceScore(92)
                 .build();
+    }
+
+    private String localizedRejectMessage(String lang, String detail) {
+        return switch (lang) {
+            case "hi" -> "अमान्य छवि (" + detail + "): कृपया केवल फसल, फल या सब्ज़ी की स्पष्ट फोटो अपलोड करें।";
+            case "bn" -> "অবৈধ ছবি (" + detail + "): অনুগ্রহ করে শুধুমাত্র ফসল, ফল বা সবজির স্পষ্ট ছবি আপলোড করুন।";
+            case "mr" -> "अवैध प्रतिमा (" + detail + "): कृपया फक्त पीक, फळ किंवा भाजीचा स्पष्ट फोटो अपलोड करा.";
+            case "ta" -> "தவறான படம் (" + detail + "): தயவுசெய்து பயிர், பழம் அல்லது காய்கறியின் தெளிவான புகைப்படத்தை மட்டும் பதிவேற்றவும்.";
+            case "te" -> "చెల్లని చిత్రం (" + detail + "): దయచేసి పంట, పండు లేదా కూరగాయల స్పష్టమైన ఫోటోను మాత్రమే అప్‌లోడ్ చేయండి.";
+            case "pa" -> "ਅਵੈਧ ਤਸਵੀਰ (" + detail + "): ਕਿਰਪਾ ਕਰਕੇ ਸਿਰਫ਼ ਫ਼ਸਲ, ਫਲ ਜਾਂ ਸਬਜ਼ੀ ਦੀ ਸਾਫ਼ ਫ਼ੋਟੋ ਹੀ ਅੱਪਲੋਡ ਕਰੋ।";
+            default -> "Invalid image (" + detail + "). Please upload a clear photo of a crop, fruit, or vegetable only.";
+        };
     }
 
     private String buildLocalizedWeatherReason(String lang, String status, double temp, int hum, String summary, String ideal) {
@@ -324,4 +584,6 @@ public class AiCropAnalyzerService {
     private int clamp(int v, int min, int max) {
         return Math.max(min, Math.min(max, v));
     }
+
+    private record PixelStats(boolean looksLikeBotanicalScene, String rejectionHint) {}
 }
