@@ -1,6 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { getPool, ensureSchema } = require('./db');
+const { query, ensureSchema } = require('./db');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'AgroVisionSuperSecretKeyForJwtSigning2026MustBeLongEnough!';
 const SUPPORTED_LANGUAGES = new Set(['en', 'hi', 'bn', 'mr', 'ta', 'te', 'pa']);
@@ -25,7 +25,7 @@ async function comparePassword(password, hash) {
 function formatFarmer(row) {
   if (!row) return null;
   return {
-    id: row.id,
+    id: Number(row.id),
     fullName: row.full_name,
     email: row.email,
     farmLocation: row.farm_location,
@@ -82,8 +82,7 @@ async function requireFarmer(req, res) {
   }
 
   await ensureSchema();
-  const pool = getPool();
-  const [rows] = await pool.query('SELECT * FROM farmers WHERE email = ? LIMIT 1', [
+  const rows = await query('SELECT * FROM farmers WHERE email = ? LIMIT 1', [
     String(payload.sub || '').toLowerCase(),
   ]);
   if (!rows.length) {

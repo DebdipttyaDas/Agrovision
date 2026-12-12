@@ -285,6 +285,27 @@ This repository includes Vercel Node.js serverless API routes under `api/` (`api
    - *(Optional)* `OPENWEATHER_API_KEY`
 4. Deploy — Vercel will install both root API and `frontend` dependencies, build `frontend/dist`, and serve `/api/*` serverless functions alongside the React SPA.
 
+## Render Deployment (Recommended All-in-One Blueprint)
+
+The repository includes a root [`render.yaml`](../render.yaml), an Express production server ([`server.js`](./server.js)), and dual **PostgreSQL + MySQL** support in [`api/_lib/db.js`](./api/_lib/db.js).
+
+### Option 1: One-Click Blueprint (`render.yaml`)
+1. Push the updated repository to GitHub.
+2. In the **Render Dashboard**, click **New + -> Blueprint** and select this repository.
+3. Render will automatically provision:
+   - **PostgreSQL** (`agrovision-db`) and inject `DATABASE_URL`
+   - **Web Service** (`agrovision-ai`, Root Directory `agrovision-ai`, Build Command `npm run render-build`, Start Command `npm start`, Health Check `/api/health`)
+   - Auto-generated `JWT_SECRET`
+4. *(Optional)* In the Web Service's **Environment** tab, add `GEMINI_API_KEY` and/or `OPENWEATHER_API_KEY` (leave blank to use built-in MobileNet + Open-Meteo).
+
+### Option 2: Manual Render Web Service
+- **Root Directory**: `agrovision-ai`
+- **Runtime**: `Node`
+- **Build Command**: `npm run render-build`
+- **Start Command**: `npm start`
+- **Health Check Path**: `/api/health`
+- **Environment Variables**: `DATABASE_URL` (Render PostgreSQL connection string or external MySQL URI), `JWT_SECRET` (32+ random characters).
+
 ## License
 
 This project is licensed under the MIT License.

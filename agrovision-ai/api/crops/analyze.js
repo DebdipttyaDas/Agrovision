@@ -1,5 +1,5 @@
 const Busboy = require('busboy');
-const { getPool } = require('../_lib/db');
+const { insertAndReturn } = require('../_lib/db');
 const { requireFarmer, sendJson, setCors } = require('../_lib/auth');
 const { fetchWeather } = require('../_lib/weather');
 const { analyzeCrop, InvalidCropImageError } = require('../_lib/analyzer');
@@ -91,15 +91,32 @@ async function handler(req, res) {
         ? `data:${file.mimeType || 'image/jpeg'};base64,${file.buffer.toString('base64')}`
         : '';
 
-    const pool = getPool();
-    const [result] = await pool.query(
-      `INSERT INTO crop_scans (
-        farmer_id, image_url, language_code, crop_name, growth_stage, harvest_status,
-        readiness_score, estimated_days_to_harvest, optimal_selling_window, ideal_temp_range,
-        ideal_humidity_range, ideal_weather_condition, harvest_time_of_day, weather_advice,
-        selling_and_storage_tips, live_weather_location, live_temp_celsius, live_humidity_percent,
-        live_weather_summary, weather_match_status, weather_match_reason, confidence_score
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    const savedRow = await insertAndReturn(
+      'crop_scans',
+      [
+        'farmer_id',
+        'image_url',
+        'language_code',
+        'crop_name',
+        'growth_stage',
+        'harvest_status',
+        'readiness_score',
+        'estimated_days_to_harvest',
+        'optimal_selling_window',
+        'ideal_temp_range',
+        'ideal_humidity_range',
+        'ideal_weather_condition',
+        'harvest_time_of_day',
+        'weather_advice',
+        'selling_and_storage_tips',
+        'live_weather_location',
+        'live_temp_celsius',
+        'live_humidity_percent',
+        'live_weather_summary',
+        'weather_match_status',
+        'weather_match_reason',
+        'confidence_score',
+      ],
       [
         farmer.id,
         imageUrl,
@@ -126,8 +143,7 @@ async function handler(req, res) {
       ]
     );
 
-    const [rows] = await pool.query('SELECT * FROM crop_scans WHERE id = ? LIMIT 1', [result.insertId]);
-    return sendJson(res, 201, toScanResponse(rows[0], weather));
+    return sendJson(res, 201, toScanResponse(savedRow, weather));
   } catch (err) {
     if (err instanceof InvalidCropImageError || err.statusCode === 422) {
       return sendJson(res, 422, { error: err.message });

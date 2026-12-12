@@ -1,4 +1,4 @@
-const { getPool, ensureSchema } = require('../_lib/db');
+const { query, ensureSchema } = require('../_lib/db');
 const {
   signToken,
   comparePassword,
@@ -28,8 +28,7 @@ module.exports = async function handler(req, res) {
     }
 
     await ensureSchema();
-    const pool = getPool();
-    const [rows] = await pool.query('SELECT * FROM farmers WHERE email = ? LIMIT 1', [email]);
+    const rows = await query('SELECT * FROM farmers WHERE email = ? LIMIT 1', [email]);
     if (!rows.length) {
       return sendJson(res, 401, { error: 'Invalid email or password' });
     }

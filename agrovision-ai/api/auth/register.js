@@ -1,4 +1,4 @@
-const { getPool, ensureSchema } = require('../_lib/db');
+const { query, insertAndReturn, ensureSchema } = require('../_lib/db');
 const {
   SUPPORTED_LANGUAGES,
   signToken,
@@ -33,21 +33,20 @@ module.exports = async function handler(req, res) {
     if (password.length < 6) return sendJson(res, 400, { error: 'Password must be at least 6 characters' });
 
     await ensureSchema();
-    const pool = getPool();
 
-    const [existing] = await pool.query('SELECT id FROM farmers WHERE email = ? LIMIT 1', [email]);
+    const existing = await query('SELECT id FROM farmers WHERE email = ? LIMIT 1', [email]);
     if (existing.length) {
       return sendJson(res, 409, { error: 'An account with this email already exists' });
     }
 
     const passwordHash = await hashPassword(password);
-    const [result] = await pool.query(
-      'INSERT INTO farmers (full_name, email, password_hash, farm_location, preferred_language) VALUES (?, ?, ?, ?, ?)',
+    const created = await insertAndReturn(
+      'farmers',
+      ['full_name', 'email', 'password_hash', 'farm_location', 'preferred_language'],
       [fullName, email, passwordHash, farmLocation, preferredLanguage]
     );
 
-    const [rows] = await pool.query('SELECT * FROM farmers WHERE id = ? LIMIT 1', [result.insertId]);
-    const farmer = formatFarmer(rows[0]);
+    const farmer = formatFarmer(created);
     const token = signToken(email);
 
     return sendJson(res, 201, { token, farmer });

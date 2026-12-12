@@ -2,19 +2,23 @@
   "name": "agrovision-ai",
   "private": true,
   "version": "1.0.0",
-  "description": "AgroVision AI - Full-Stack Crop Harvest & Live Weather Platform (Vercel + Spring Boot + MySQL)",
+  "description": "AgroVision AI - Full-Stack Crop Harvest & Live Weather Platform (Render + Vercel + Spring Boot)",
   "engines": {
     "node": ">=18.0.0"
   },
   "scripts": {
+    "start": "node server.js",
     "dev:frontend": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
+    "render-build": "npm install && npm --prefix frontend install && npm run build",
     "vercel-build": "npm --prefix frontend install && npm --prefix frontend run build"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "busboy": "^1.6.0",
+    "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mysql2": "^3.11.5"
+    "mysql2": "^3.11.5",
+    "pg": "^8.13.1"
   }
 }

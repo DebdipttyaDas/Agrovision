@@ -145,7 +145,11 @@ const CropUploader = ({ weatherQuery, onAnalysisComplete }) => {
           type="file"
           accept="image/jpeg,image/png,image/webp"
           className="hidden"
-          onChange={(e) => handleFileSelected(e.target.files?.[0])}
+          onClick={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            handleFileSelected(e.target.files?.[0]);
+            e.target.value = '';
+          }}
         />
       </div>
 

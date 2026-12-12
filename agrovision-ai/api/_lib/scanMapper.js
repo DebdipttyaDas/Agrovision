@@ -19,7 +19,7 @@ function toScanResponse(row, liveWeatherOverride = null) {
   };
 
   return {
-    id: row.id,
+    id: Number(row.id),
     imageUrl: row.image_url,
     cropName: row.crop_name,
     growthStage: row.growth_stage,

@@ -344,7 +344,8 @@ async function analyzeCrop({ buffer, mimeType, filename, cropHint, detectedLabel
   const ai = await analyzeWithGemini({ buffer, mimeType, cropHint, lang, weather });
   if (ai) return ai;
 
-  if (!matchedLabel && !(process.env.GEMINI_API_KEY || '').trim()) {
+  const hasAgriculturalHint = cropHint && isAgriculturalLabel(cropHint);
+  if (!matchedLabel && !hasAgriculturalHint && !(process.env.GEMINI_API_KEY || '').trim()) {
     throw new InvalidCropImageError(localizedRejectMessage(lang, 'could not confirm a crop, fruit, or vegetable in the image'));
   }
 

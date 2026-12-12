@@ -1,4 +1,4 @@
-const { getPool } = require('../_lib/db');
+const { query } = require('../_lib/db');
 const {
   SUPPORTED_LANGUAGES,
   formatFarmer,
@@ -28,9 +28,8 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 400, { error: 'Unsupported language code' });
     }
 
-    const pool = getPool();
-    await pool.query('UPDATE farmers SET preferred_language = ? WHERE id = ?', [lang, farmer.id]);
-    const [rows] = await pool.query('SELECT * FROM farmers WHERE id = ? LIMIT 1', [farmer.id]);
+    await query('UPDATE farmers SET preferred_language = ? WHERE id = ?', [lang, farmer.id]);
+    const rows = await query('SELECT * FROM farmers WHERE id = ? LIMIT 1', [farmer.id]);
     return sendJson(res, 200, formatFarmer(rows[0]));
   } catch (err) {
     return sendJson(res, 500, { error: err.message || 'Failed to update language' });
